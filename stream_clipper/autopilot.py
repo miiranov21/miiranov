@@ -437,6 +437,12 @@ def review(c: dict, strat: dict, key: str | None) -> dict:
     return rule_plan(c, strat, info)
 
 
+def _paused(ap: dict, pl: str) -> bool:
+    """«Доктор» поставил площадке 0 видео в день — площадка на паузе (её клипы ждут, а не уходят в архив)."""
+    v = (ap.get("posts_per_day") or {}).get(pl)
+    return v is not None and str(v).strip() in ("0", "0.0")
+
+
 def rule_plan(c: dict, strat: dict, info: dict) -> dict:
     """Без Claude: обязательный монтаж из EDIT_STYLE и тексты по шаблону."""
     from .caption import free_post
@@ -667,7 +673,8 @@ def rebuild_schedule(now: datetime | None = None, event=None) -> dict:
                 continue
             if status != "waiting":
                 continue
-            why = _alive(path, pl, live, archived, posted) or _moment_posted(path, pl, live, posted)
+            why = ("площадка на паузе" if _paused(ap, pl) else None) or _alive(path, pl, live, archived, posted) \
+                or _moment_posted(path, pl, live, posted)
             if why:
                 q["status"] = "removed"
                 q["why"] = why
@@ -1065,10 +1072,14 @@ def _process_clip(c: dict, st: dict, strat: dict, key: str | None, say, event, s
         _to_archive(c, plan.get("reason") or "автопилот: ни одна площадка не подходит", st, event)
         stats["archived"] += 1
         return
+    ap_ = strat.get("autopilot") or {}
+    if all(_paused(ap_, pl) for pl, p in (plan.get("platforms") or {}).items() if (p or {}).get("post")):
+        st["clips"].pop(c["path"], None)  # подходит только площадкам на паузе — вернёмся к клипу, когда их включат
+        return
     out_dir = os.path.join(paths.default_work_dir(), "autopilot", "renders")
     os.makedirs(out_dir, exist_ok=True)
     for pl, p in (plan.get("platforms") or {}).items():
-        if pl not in PLATFORMS or not (p or {}).get("post"):
+        if pl not in PLATFORMS or not (p or {}).get("post") or _paused(ap_, pl):
             continue
         ops = ensure_mandatory(merge_edits([], p.get("edits") or []), c, strat, pl, _dur(c))
         out = os.path.join(out_dir, f"{int(time.time())}_{pl}_{os.path.basename(c['path'])}")
